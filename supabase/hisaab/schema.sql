@@ -339,7 +339,7 @@ begin
   nick:=btrim(p_payload->>'nickname');
   if nick is null or char_length(nick) not between 2 and 24 then return hisaab_private.fail('BAD_NICKNAME','Use 2–24 characters.'); end if;
   insert into hisaab_private.network_limits(network_hash,window_start) values(p_network_hash,date_trunc('hour',t)) on conflict(network_hash,window_start) do update set count=hisaab_private.network_limits.count+1 returning count into n;
-  if n>20 then return hisaab_private.fail('RATE_LIMIT','Too many new profiles. Try again later.'); end if;
+  if n>20 or (select count(*) from hisaab_private.sessions x where x.created_at>t-interval '1 day')>=3000 then return hisaab_private.fail('RATE_LIMIT','Too many new profiles. Try again later.'); end if;
   delete from hisaab_private.network_limits where window_start<t-interval '2 days';
   v_email:=lower(btrim(p_payload->>'email')); v_recovery:=p_payload->>'_recoveryHash';
   if v_email is null or char_length(v_email)>254 or v_email !~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$' then return hisaab_private.fail('BAD_EMAIL','Enter a valid email address.'); end if;
@@ -472,7 +472,7 @@ begin
   if v_stake not between 0 and 10000 or (p_payload ? 'stake' and (jsonb_typeof(p_payload->'stake')<>'number' or (p_payload->>'stake') !~ '^[0-9]+$')) then return hisaab_private.fail('BAD_STAKE','Choose whole units from 0 to 10,000.'); end if;
   if p_action<>'join' and v_stake>(select balance from hisaab_private.wallets where session_id=s.id) then return hisaab_private.fail('INSUFFICIENT_BALANCE','Choose a smaller stake or play for 0.'); end if;
   v_mode:=case when p_action='queue' then coalesce(p_payload->>'mode','ranked') else 'private' end;
-  if v_mode not in ('private','ranked','tournament') then return hisaab_private.fail('BAD_MODE','Choose a supported game mode.'); end if;
+  if v_mode not in ('private','ranked','tournament') or (p_action='queue' and v_mode='private') then return hisaab_private.fail('BAD_MODE','Choose a supported game mode.'); end if;
   if p_action='join' then
    select * into r from hisaab_private.rooms where code=upper(p_payload->>'code') and mode='private' and phase='waiting' and created_at>t-interval '15 minutes' for update;
    if r.id is null then return hisaab_private.fail('ROOM_NOT_FOUND','This room has ended or the code is incorrect.'); end if;
@@ -484,6 +484,7 @@ begin
     order by x.created_at for update skip locked limit 1;
   end if;
   if r.id is null then
+   if (select count(*) from hisaab_private.members m join hisaab_private.rooms x on x.id=m.room_id where m.session_id=s.id and x.created_at>t-interval '1 hour')>=40 or (select count(*) from hisaab_private.rooms x where x.created_at>t-interval '1 day')>=3000 then return hisaab_private.fail('RATE_LIMIT','Too many new rooms. Try again later.'); end if;
    deck:=hisaab_private.make_deck(v_file,t);
    if jsonb_array_length(deck)<5 or deck is null then return hisaab_private.fail('NO_QUESTIONS','The question desk is being prepared.'); end if;
    insert into hisaab_private.rooms(mode,deck,created_at,file,stake,reward_multiplier) values(v_mode,deck,t,v_file,v_stake,case when v_file in ('subsidies','pre-election','media') then 10 else 1 end) returning * into r;
